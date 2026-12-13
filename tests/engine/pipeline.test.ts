@@ -154,4 +154,16 @@ describe('Media File Classification and Image Utilities', () => {
     const out = buildImageOutputPath('C:/media/sample.png', '.png');
     expect(out).toContain('sample_gemini_removed.png');
   });
+
+  it('supports custom outputPath, outDir, and keepName options', () => {
+    expect(
+      buildImageOutputPath('C:/media/sample.png', '.png', { outputPath: 'C:/out/custom.png' })
+    ).toBe('C:/out/custom.png');
+
+    const inDir = buildImageOutputPath('C:/media/sample.png', '.png', {
+      outDir: 'C:/clean',
+      keepName: true,
+    });
+    expect(inDir.replace(/\\/g, '/')).toBe('C:/clean/sample.png');
+  });
 });

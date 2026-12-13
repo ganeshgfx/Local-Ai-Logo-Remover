@@ -142,6 +142,55 @@ npm run build:win
 
 ---
 
+## Command Line Interface (CLI) & AI Agent Usage
+
+Run the remover headlessly from any terminal, script, or AI agent without opening the GUI window.
+
+### Quick Start
+
+```bash
+# Run via Node CLI wrapper (from repo)
+node bin/cli.js photo.png --json
+npm run cli -- clip.mp4 -o clean.mp4
+
+# Or install globally as `ai-watermark-remover`
+npm link
+ai-watermark-remover ./raw_media -r -d ./clean_media --overwrite --json
+
+# Or invoke the packaged Windows executable directly
+"AI Watermark Remover.exe" --cli photo.png --json
+```
+
+### CLI Options
+
+- `--cli`, `--headless`: Run headless without opening the desktop window
+- `--gui`: Launch the desktop GUI (when using `ai-watermark-remover` CLI wrapper)
+- `-o, --output <file>`: Explicit output file path (single input file only)
+- `-d, --out-dir <dir>`: Output directory for processed files
+- `--overwrite`: Overwrite existing output files instead of adding `_1`, `_2`
+- `--keep-name`: With `--out-dir`, keep original filename instead of adding `_gemini_removed`
+- `-r, --recursive`: Recursively scan directories for supported media files
+- `--gpu <mode>`: `preferred` (default), `strict`, or `cpu-only`
+- `--manifest <file>`: Read input file paths from JSON `{"files": [...]}`
+- `--json`: Output machine-readable JSON summary on `stdout`
+- `--jsonl`: Stream newline-delimited JSON events (`start`, `progress`, `job_done`, `summary`)
+- `-q, --quiet`: Suppress progress logs
+- `--dry-run`: Preview resolved input/output paths without running inference
+- `--fail-on-skip`: Exit with code `1` if any input file had no watermark detected
+
+### AI Agent Skill File
+
+A ready-to-use agent skill is included at [`.agents/skills/ai-watermark-remover/SKILL.md`](.agents/skills/ai-watermark-remover/SKILL.md) (no npm publish required).
+
+- **Install via Skills CLI** (once pushed to GitHub):
+  ```bash
+  npx skills add ganeshgfx/Local-Ai-Logo-Remover -g -y
+  ```
+- **Workspace discovery**: Agents working inside this repo (Antigravity, Codex, etc.) automatically discover `.agents/skills/ai-watermark-remover/SKILL.md`.
+- **Manual global install**: Copy `.agents/skills/ai-watermark-remover` to `~/.agents/skills/ai-watermark-remover` or `~/.gemini/config/skills/ai-watermark-remover`.
+
+---
+
 ## Windows Explorer Context Menu Setup
 
 ### Windows 11 (Modern Context Menu via Sparse MSIX)

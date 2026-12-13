@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { IPC } from '../shared/ipcChannels';
+import type { CliBatchConfig, CliFileResult, CliSummary } from '../shared/types';
 
 const electronAPI = {
   getPathForFile: (file: File) => {
@@ -23,6 +25,12 @@ const electronAPI = {
     ipcRenderer.on('batch:cancel-all', () => cb()),
   cancelJob: (jobId: string) => ipcRenderer.send('job:cancel', jobId),
   cancelAll: () => ipcRenderer.send('batch:cancel-all'),
+  getCliConfig: (): Promise<CliBatchConfig | null> => ipcRenderer.invoke(IPC.CLI_GET_CONFIG),
+  sendCliProgress: (payload: { filePath: string; fileName: string; stage: string; progress: number; framesCurrent?: number; framesTotal?: number }) =>
+    ipcRenderer.send(IPC.CLI_JOB_PROGRESS, payload),
+  sendCliJobDone: (result: CliFileResult) => ipcRenderer.send(IPC.CLI_JOB_DONE, result),
+  sendCliBatchDone: (summary: CliSummary) => ipcRenderer.send(IPC.CLI_BATCH_DONE, summary),
+  sendCliFatalError: (error: string) => ipcRenderer.send(IPC.CLI_FATAL_ERROR, error),
 };
 
 (window as any).electronAPI = electronAPI;

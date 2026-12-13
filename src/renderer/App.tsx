@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import type { BatchState, JobRecord } from '../shared/types';
+import type { BatchState, CliBatchConfig, CliFileResult, CliSummary, JobRecord } from '../shared/types';
 import { batchOrchestrator } from '../engine/batchOrchestrator';
 import { Button } from './components/ui/button';
 import { Card } from './components/ui/card';
@@ -325,33 +325,139 @@ export default function App() {
     const api = (window as any).electronAPI;
     if (!api) return;
 
-    if (api.getInitialFiles && !initialFilesLoadedRef.current) {
-      initialFilesLoadedRef.current = true;
-      api
-        .getInitialFiles()
-        .then((paths: string[]) => {
+    let cancelled = false;
+    let unsubGuiFiles: (() => void) | undefined;
+    let unsubCliBatch: (() => void) | undefined;
+
+    const run = async () => {
+      let cliConfig: CliBatchConfig | null = null;
+      if (api.getCliConfig) {
+        try {
+          cliConfig = await api.getCliConfig();
+        } catch (err: any) {
+          api.sendCliFatalError?.(err?.message || String(err));
+          return;
+        }
+      }
+
+      if (cancelled) return;
+
+      if (cliConfig) {
+        const batchStartedAt = Date.now();
+        const reportedDone = new Set<string>();
+        const results: CliFileResult[] = [];
+        let batchSent = false;
+
+        const onUnhandledError = (ev: ErrorEvent) => {
+          api.sendCliFatalError?.(ev.message || 'Unhandled renderer error');
+        };
+        const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+          api.sendCliFatalError?.(ev.reason?.message || String(ev.reason || 'Unhandled rejection'));
+        };
+        window.addEventListener('error', onUnhandledError);
+        window.addEventListener('unhandledrejection', onUnhandledRejection);
+
+        unsubCliBatch = batchOrchestrator.subscribe((state: BatchState) => {
+          for (const job of state.jobs) {
+            const isTerminal =
+              job.stage === 'completed' ||
+              job.stage === 'skipped' ||
+              job.stage === 'failed' ||
+              job.stage === 'cancelled';
+
+            if (!isTerminal && job.stage !== 'queued') {
+              api.sendCliProgress?.({
+                filePath: job.filePath,
+                fileName: job.fileName,
+                stage: job.stage,
+                progress: job.progress,
+                framesCurrent: job.framesCurrent,
+                framesTotal: job.framesTotal,
+              });
+            }
+
+            if (isTerminal && !reportedDone.has(job.id)) {
+              reportedDone.add(job.id);
+              const durationMs =
+                job.startedAt && job.completedAt ? Math.max(0, job.completedAt - job.startedAt) : 0;
+              const fileResult: CliFileResult = {
+                inputPath: job.filePath,
+                outputPath: job.stage === 'completed' ? (job.outputPath || null) : null,
+                mediaType: job.mediaType || 'video',
+                status: job.stage as CliFileResult['status'],
+                gpuBackend: job.gpuBackend,
+                errorMessage: job.errorMessage,
+                durationMs,
+              };
+              results.push(fileResult);
+              api.sendCliJobDone?.(fileResult);
+            }
+          }
+
+          const finishedCount = state.completed + state.failed + state.skipped + state.cancelled;
+          if (!batchSent && state.total > 0 && !state.isRunning && finishedCount >= state.total) {
+            batchSent = true;
+            window.removeEventListener('error', onUnhandledError);
+            window.removeEventListener('unhandledrejection', onUnhandledRejection);
+            const summary: CliSummary = {
+              ok: state.failed === 0 && state.cancelled === 0,
+              gpuMode: state.gpuMode,
+              summary: {
+                total: state.total,
+                completed: state.completed,
+                skipped: state.skipped,
+                failed: state.failed,
+                cancelled: state.cancelled,
+                durationMs: Date.now() - batchStartedAt,
+              },
+              results,
+            };
+            api.sendCliBatchDone?.(summary);
+          }
+        });
+
+        batchOrchestrator.addFiles(cliConfig.files, {
+          gpuMode: cliConfig.gpuMode,
+          outputPath: cliConfig.outputPath,
+          outDir: cliConfig.outDir,
+          overwrite: cliConfig.overwrite,
+          keepName: cliConfig.keepName,
+        });
+        return;
+      }
+
+      if (api.getInitialFiles && !initialFilesLoadedRef.current) {
+        initialFilesLoadedRef.current = true;
+        api
+          .getInitialFiles()
+          .then((paths: string[]) => {
+            if (Array.isArray(paths) && paths.length > 0) {
+              batchOrchestrator.addFiles(paths, 'preferred');
+            }
+          })
+          .catch((err: any) => {
+            console.error('Failed to get initial files:', err);
+          });
+      }
+
+      if (api.onAddFiles) {
+        const unsub = api.onAddFiles((paths: string[]) => {
           if (Array.isArray(paths) && paths.length > 0) {
             batchOrchestrator.addFiles(paths, 'preferred');
           }
-        })
-        .catch((err: any) => {
-          console.error('Failed to get initial files:', err);
         });
-    }
+        if (typeof unsub === 'function') unsubGuiFiles = unsub;
+      }
+      api.signalReady?.();
+    };
 
-    if (api.onAddFiles) {
-      const unsub = api.onAddFiles((paths: string[]) => {
-        if (Array.isArray(paths) && paths.length > 0) {
-          batchOrchestrator.addFiles(paths, 'preferred');
-        }
-      });
-      // Signal main process that renderer is ready to receive batch:add-files messages
-      api.signalReady?.();
-      return typeof unsub === 'function' ? unsub : undefined;
-    } else {
-      // No onAddFiles available, still signal ready
-      api.signalReady?.();
-    }
+    run();
+
+    return () => {
+      cancelled = true;
+      unsubGuiFiles?.();
+      unsubCliBatch?.();
+    };
   }, []);
 
   // Drag and drop handlers

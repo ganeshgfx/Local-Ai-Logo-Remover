@@ -1,4 +1,13 @@
-import type { JobRecord, GPUMode } from '../shared/types';
+import type { JobRecord, GPUMode, BatchOutputOptions } from '../shared/types';
+import {
+  SUPPORTED_VIDEO_EXTENSIONS,
+  SUPPORTED_IMAGE_EXTENSIONS,
+  isImageFile,
+  isVideoFile,
+  isSupportedMediaFile,
+  getImageMimeInfo,
+  buildNonCollidingOutputPath,
+} from '../shared/media';
 import { detectCapabilities, selectOrtProvider, type OrtProvider } from './gpuPolicy';
 import { configureOrt } from './modelLoader';
 import {
@@ -10,50 +19,18 @@ import { WatermarkEngine } from '../vendor/core/watermarkEngine.js';
 import nodePath from 'node:path';
 import nodeFs from 'node:fs';
 
-export const SUPPORTED_VIDEO_EXTENSIONS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v'] as const;
-export const SUPPORTED_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp'] as const;
-
-const VIDEO_EXT_SET = new Set<string>(SUPPORTED_VIDEO_EXTENSIONS);
-const IMAGE_EXT_SET = new Set<string>(SUPPORTED_IMAGE_EXTENSIONS);
-
-export function isImageFile(filePath: string): boolean {
-  if (!filePath || typeof filePath !== 'string') return false;
-  const match = filePath.match(/\.([a-zA-Z0-9]+)$/);
-  if (!match) return false;
-  return IMAGE_EXT_SET.has(`.${match[1].toLowerCase()}`);
-}
-
-export function isVideoFile(filePath: string): boolean {
-  if (!filePath || typeof filePath !== 'string') return false;
-  const match = filePath.match(/\.([a-zA-Z0-9]+)$/);
-  if (!match) return false;
-  return VIDEO_EXT_SET.has(`.${match[1].toLowerCase()}`);
-}
-
-export function isSupportedMediaFile(filePath: string): boolean {
-  return isImageFile(filePath) || isVideoFile(filePath);
-}
-
-export function getImageMimeInfo(filePath: string): { mimeType: string; outputExt: string } {
-  const match = filePath ? filePath.match(/\.([a-zA-Z0-9]+)$/) : null;
-  const ext = match ? `.${match[1].toLowerCase()}` : '.png';
-  switch (ext) {
-    case '.jpg':
-    case '.jpeg':
-      return { mimeType: 'image/jpeg', outputExt: ext };
-    case '.webp':
-      return { mimeType: 'image/webp', outputExt: '.webp' };
-    case '.bmp':
-      return { mimeType: 'image/png', outputExt: '.png' };
-    case '.png':
-    default:
-      return { mimeType: 'image/png', outputExt: '.png' };
-  }
-}
+export {
+  SUPPORTED_VIDEO_EXTENSIONS,
+  SUPPORTED_IMAGE_EXTENSIONS,
+  isImageFile,
+  isVideoFile,
+  isSupportedMediaFile,
+  getImageMimeInfo,
+};
 
 export type ProgressCallback = (update: Partial<JobRecord>) => void;
 
-export interface PipelineOptions {
+export interface PipelineOptions extends BatchOutputOptions {
   gpuMode: GPUMode;
   onProgress: ProgressCallback;
   signal: AbortSignal;
@@ -88,6 +65,7 @@ export async function processVideoFile(
   const fileBuffer = nodeFs.readFileSync(filePath);
   const fileName = nodePath.basename(filePath);
   const file = new File([fileBuffer], fileName);
+  onProgress({ id: jobId, fileSizeBytes: fileBuffer.byteLength });
 
   const info = await inspectGeminiVideoFile(file);
   onProgress({ id: jobId, stage: 'detecting', progress: 10, framesTotal: info?.frameCountEstimate ?? 0 });
@@ -114,7 +92,7 @@ export async function processVideoFile(
 
   onProgress({ id: jobId, stage: 'removing', progress: 30 });
 
-  const outputPath = buildOutputPath(filePath);
+  const outputPath = buildOutputPath(filePath, options);
 
   let lastProgressUpdate = 0;
 
@@ -156,6 +134,7 @@ export async function processVideoFile(
   onProgress({ id: jobId, stage: 'exporting', progress: 90 });
 
   // Write output blob to disk
+  nodeFs.mkdirSync(nodePath.dirname(outputPath), { recursive: true });
   const arrayBuffer = await result.blob.arrayBuffer();
   nodeFs.writeFileSync(outputPath, Buffer.from(arrayBuffer));
 
@@ -163,31 +142,34 @@ export async function processVideoFile(
   return { outputPath, skipped: false };
 }
 
-export function buildOutputPath(inputPath: string): string {
-  const dir = nodePath.dirname(inputPath);
-  const ext = nodePath.extname(inputPath);
-  const base = nodePath.basename(inputPath, ext);
-  let candidate = nodePath.join(dir, `${base}_gemini_removed.mp4`);
-  let counter = 1;
-  while (nodeFs.existsSync(candidate)) {
-    candidate = nodePath.join(dir, `${base}_gemini_removed_${counter}.mp4`);
-    counter++;
-  }
-  return candidate;
+function resolveOutputPath(
+  inputPath: string,
+  targetExt: string,
+  options?: BatchOutputOptions
+): string {
+  return buildNonCollidingOutputPath(inputPath, targetExt, nodeFs.existsSync, nodePath, options);
 }
 
-export function buildImageOutputPath(inputPath: string, outputExt?: string): string {
-  const dir = nodePath.dirname(inputPath);
+export function buildOutputPath(inputPath: string, options?: BatchOutputOptions): string {
+  return resolveOutputPath(inputPath, '.mp4', options);
+}
+
+export function buildImageOutputPath(
+  inputPath: string,
+  outputExt?: string,
+  options?: BatchOutputOptions
+): string {
   const ext = nodePath.extname(inputPath);
-  const base = nodePath.basename(inputPath, ext);
   const targetExt = outputExt || ext || '.png';
-  let candidate = nodePath.join(dir, `${base}_gemini_removed${targetExt}`);
-  let counter = 1;
-  while (nodeFs.existsSync(candidate)) {
-    candidate = nodePath.join(dir, `${base}_gemini_removed_${counter}${targetExt}`);
-    counter++;
+  return resolveOutputPath(inputPath, targetExt, options);
+}
+
+export function previewOutputPath(inputPath: string, options?: BatchOutputOptions): string {
+  if (isImageFile(inputPath)) {
+    const mimeInfo = getImageMimeInfo(options?.outputPath || inputPath);
+    return buildImageOutputPath(inputPath, mimeInfo.outputExt, options);
   }
-  return candidate;
+  return buildOutputPath(inputPath, options);
 }
 
 export async function exportCanvasToBlob(canvas: any, mimeType: string): Promise<Blob> {
@@ -298,8 +280,10 @@ export async function processImageFile(
 
   onProgress({ id: jobId, stage: 'exporting', progress: 85 });
 
-  const outputPath = buildImageOutputPath(filePath, mimeInfo.outputExt);
-  const outputBlob = await exportCanvasToBlob(processedCanvas, mimeInfo.mimeType);
+  const exportMimeInfo = options.outputPath ? getImageMimeInfo(options.outputPath) : mimeInfo;
+  const outputPath = buildImageOutputPath(filePath, exportMimeInfo.outputExt, options);
+  nodeFs.mkdirSync(nodePath.dirname(outputPath), { recursive: true });
+  const outputBlob = await exportCanvasToBlob(processedCanvas, exportMimeInfo.mimeType);
   const arrayBuffer = await outputBlob.arrayBuffer();
   nodeFs.writeFileSync(outputPath, Buffer.from(arrayBuffer));
 

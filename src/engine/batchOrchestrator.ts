@@ -1,10 +1,15 @@
 import { processMediaFile, isImageFile, isSupportedMediaFile } from './processingPipeline';
-import type { JobRecord, BatchState, GPUMode } from '../shared/types';
+import type { JobRecord, BatchState, GPUMode, BatchOutputOptions } from '../shared/types';
 
 type BatchListener = (state: BatchState) => void;
 
+export interface AddFilesOptions extends BatchOutputOptions {
+  gpuMode?: GPUMode;
+}
+
 class BatchOrchestrator {
   private jobs: JobRecord[] = [];
+  private jobOutputOptions = new Map<string, BatchOutputOptions>();
   private abortControllers = new Map<string, AbortController>();
   private globalAbort = new AbortController();
   private listeners: BatchListener[] = [];
@@ -36,8 +41,18 @@ class BatchOrchestrator {
     };
   }
 
-  addFiles(filePaths: string[], gpuMode: GPUMode = 'preferred') {
-    this.gpuMode = gpuMode;
+  addFiles(filePaths: string[], modeOrOptions: GPUMode | AddFilesOptions = 'preferred') {
+    const opts: AddFilesOptions = typeof modeOrOptions === 'string'
+      ? { gpuMode: modeOrOptions }
+      : modeOrOptions || {};
+    this.gpuMode = opts.gpuMode ?? 'preferred';
+    const outputOptions: BatchOutputOptions = {
+      outputPath: opts.outputPath,
+      outDir: opts.outDir,
+      overwrite: opts.overwrite,
+      keepName: opts.keepName,
+    };
+
     const activePaths = new Set(
       this.jobs
         .filter(j => ['queued', 'initializing', 'detecting', 'removing', 'exporting'].includes(j.stage))
@@ -60,6 +75,9 @@ class BatchOrchestrator {
       framesTotal: 0,
       mediaType: isImageFile(p) ? 'image' : 'video',
     }));
+    for (const job of newJobs) {
+      this.jobOutputOptions.set(job.id, outputOptions);
+    }
     this.jobs.push(...newJobs);
     this.notify();
     if (!this.running) this.runNext();
@@ -87,15 +105,31 @@ class BatchOrchestrator {
   }
 
   clearFinished() {
-    this.jobs = this.jobs.filter(j =>
+    const activeJobs = this.jobs.filter(j =>
       ['queued', 'initializing', 'detecting', 'removing', 'exporting'].includes(j.stage)
     );
+    const activeIds = new Set(activeJobs.map(j => j.id));
+    for (const id of this.jobOutputOptions.keys()) {
+      if (!activeIds.has(id)) {
+        this.jobOutputOptions.delete(id);
+      }
+    }
+    this.jobs = activeJobs;
     this.notify();
   }
 
   private updateJob(id: string, update: Partial<JobRecord>) {
     const job = this.jobs.find(j => j.id === id);
-    if (job) Object.assign(job, update);
+    if (job) {
+      Object.assign(job, update);
+      if (
+        update.stage &&
+        ['completed', 'skipped', 'failed', 'cancelled'].includes(update.stage) &&
+        !job.completedAt
+      ) {
+        job.completedAt = Date.now();
+      }
+    }
     this.notify();
   }
 
@@ -116,7 +150,9 @@ class BatchOrchestrator {
 
     try {
       nextJob.startedAt = Date.now();
+      const outputOpts = this.jobOutputOptions.get(nextJob.id) || {};
       const result = await processMediaFile(nextJob.filePath, nextJob.id, {
+        ...outputOpts,
         gpuMode: this.gpuMode,
         onProgress: update => this.updateJob(nextJob.id, update),
         signal: ctrl.signal,

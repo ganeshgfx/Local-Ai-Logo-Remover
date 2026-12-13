@@ -48,3 +48,39 @@ export interface EngineCapabilities {
   wasmThreads: boolean;
   threadCount: number;
 }
+
+export interface BatchOutputOptions {
+  outputPath?: string;
+  outDir?: string;
+  overwrite?: boolean;
+  keepName?: boolean;
+}
+
+export interface CliBatchConfig extends BatchOutputOptions {
+  files: string[];
+  gpuMode: GPUMode;
+}
+
+export interface CliFileResult {
+  inputPath: string;
+  outputPath: string | null;
+  mediaType: MediaType;
+  status: 'completed' | 'skipped' | 'failed' | 'cancelled';
+  gpuBackend?: string;
+  errorMessage?: string;
+  durationMs: number;
+}
+
+export interface CliSummary {
+  ok: boolean;
+  gpuMode: GPUMode;
+  summary: {
+    total: number;
+    completed: number;
+    skipped: number;
+    failed: number;
+    cancelled: number;
+    durationMs: number;
+  };
+  results: CliFileResult[];
+}

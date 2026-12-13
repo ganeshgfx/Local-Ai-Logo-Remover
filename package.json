@@ -4,10 +4,15 @@
   "description": "Remove AI-generated watermarks from videos and images - Windows desktop app",
   "license": "MIT",
   "main": "dist-electron/index.js",
+  "bin": {
+    "ai-watermark-remover": "./bin/cli.js"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:dir": "npm run build && electron-builder --win --dir",
     "build:win": "npm run build && electron-builder --win",
+    "cli": "node bin/cli.js",
     "preview": "vite preview",
     "test": "vitest run",
     "electron:dev": "electron ."
