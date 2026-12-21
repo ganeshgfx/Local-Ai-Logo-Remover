@@ -9,12 +9,20 @@ import {
   buildNonCollidingOutputPath,
 } from '../shared/media';
 import { detectCapabilities, selectOrtProvider, type OrtProvider } from './gpuPolicy';
-import { configureOrt } from './modelLoader';
+import { configureOrt, getModelPath, loadModel } from './modelLoader';
+import { createOnnxBridge } from './onnxBridge';
+import { polishWatermarkOutline } from './residualPolish';
 import {
   inspectGeminiVideoFile,
   detectGeminiVideoWatermark,
   removeGeminiVideoWatermark,
 } from '../vendor/video/videoExport.js';
+import {
+  applyVideoResidualCleanupAsync,
+  VIDEO_DENOISE_BACKENDS,
+} from '../vendor/video/videoCleanupBackends.js';
+import { resolveAllenkFdncnnRuntimeProfile } from '../vendor/video/videoDenoiseRuntimePolicy.js';
+import { getAutomaticVideoPresetConfig } from '../vendor/video/videoPresetPolicy.js';
 import { WatermarkEngine } from '../vendor/core/watermarkEngine.js';
 import nodePath from 'node:path';
 import nodeFs from 'node:fs';
@@ -45,6 +53,30 @@ export async function initEngine(gpuMode: GPUMode): Promise<OrtProvider> {
   configureOrt(provider, caps.threadCount);
   cachedProvider = provider;
   return provider;
+}
+
+async function createFdncnnCleanupRuntime(
+  position: { width?: number; height?: number } | null | undefined,
+  provider: OrtProvider,
+  isVeoText = false
+): Promise<{ bridge: any; padding: number } | null> {
+  if (!position || !position.width) return null;
+  try {
+    const profile = resolveAllenkFdncnnRuntimeProfile(position);
+    const watermarkSize = Math.max(Number(position.width) || 0, Number(position.height ?? position.width) || 0);
+    const modelPath = getModelPath(watermarkSize, isVeoText);
+    const session = await loadModel(modelPath, provider);
+    const bridge = await createOnnxBridge({
+      session,
+      executionProvider: provider,
+      width: profile.modelWidth,
+      height: profile.modelHeight,
+    });
+    return { bridge, padding: profile.padding };
+  } catch (err) {
+    console.warn('FDnCNN cleanup runtime unavailable, falling back to canvas cleanup:', err);
+    return null;
+  }
 }
 
 export async function processVideoFile(
@@ -94,6 +126,12 @@ export async function processVideoFile(
 
   const outputPath = buildOutputPath(filePath, options);
 
+  const preset = getAutomaticVideoPresetConfig(detection, info);
+  const isVeoText = detection?.watermarkKind === 'veo-text';
+  const fdncnn = preset.denoiseBackend === VIDEO_DENOISE_BACKENDS.ALLENK_FDNCNN_BROWSER_SPIKE
+    ? await createFdncnnCleanupRuntime(detection?.position, provider, isVeoText)
+    : null;
+
   let lastProgressUpdate = 0;
 
   const result = await removeGeminiVideoWatermark(file, {
@@ -101,6 +139,14 @@ export async function processVideoFile(
     executionProvider: provider,
     hardwareAcceleration: 'prefer-hardware',
     latencyMode: 'realtime',
+    alphaGain: preset.alphaGain,
+    adaptiveAlpha: preset.adaptiveAlpha,
+    highQualityCleanup: preset.highQualityCleanup,
+    denoiseBackend: fdncnn ? preset.denoiseBackend : VIDEO_DENOISE_BACKENDS.CANVAS_FOOTPRINT_POLISH,
+    edgeDenoiseStrength: preset.edgeDenoiseStrength,
+    residualCleanupStrength: preset.residualCleanupStrength,
+    allenkFdncnnRuntime: fdncnn?.bridge,
+    allenkFdncnnPadding: fdncnn?.padding,
     onProgress: (progressInfo: any, totalFrames?: number) => {
       let current = 0;
       let total = 0;
@@ -260,8 +306,9 @@ export async function processImageFile(
   onProgress({ id: jobId, stage: 'removing', progress: 50 });
 
   let processedCanvas: any;
+  let engine: any;
   try {
-    const engine = await WatermarkEngine.create();
+    engine = await WatermarkEngine.create();
     processedCanvas = await engine.removeWatermarkFromImage(source, {
       adaptiveMode: true,
     });
@@ -276,6 +323,31 @@ export async function processImageFile(
   if (!isApplied) {
     onProgress({ id: jobId, stage: 'skipped', progress: 100 });
     return { outputPath: '', skipped: true };
+  }
+
+  if (meta?.position && engine) {
+    try {
+      const ctx = processedCanvas.getContext('2d', { willReadFrequently: true });
+      const alphaKey = meta?.config?.alphaVariant === '20260520'
+        ? '96-20260520'
+        : (meta?.size || Math.max(meta.position.width || 0, meta.position.height || 0));
+      const alphaMap = await engine.getAlphaMap(alphaKey);
+      const fdncnn = await createFdncnnCleanupRuntime(meta.position, provider, false);
+      if (ctx && alphaMap) {
+        await applyVideoResidualCleanupAsync(ctx, meta.position, alphaMap, {
+          denoiseBackend: fdncnn
+            ? VIDEO_DENOISE_BACKENDS.ALLENK_FDNCNN_BROWSER_SPIKE
+            : VIDEO_DENOISE_BACKENDS.CANVAS_FOOTPRINT_POLISH,
+          allenkFdncnnRuntime: fdncnn?.bridge,
+          allenkFdncnnPadding: fdncnn?.padding,
+          edgeDenoiseStrength: fdncnn ? 1.8 : 1.0,
+          residualCleanupStrength: fdncnn ? 0.5 : 1.0,
+        });
+        polishWatermarkOutline(ctx, meta.position, alphaMap);
+      }
+    } catch (cleanupErr) {
+      console.warn('Post-removal image cleanup skipped:', cleanupErr);
+    }
   }
 
   onProgress({ id: jobId, stage: 'exporting', progress: 85 });

@@ -1,13 +1,60 @@
 import * as ort from 'onnxruntime-web';
+import nodeFs from 'node:fs';
+import nodePath from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { OrtProvider } from './gpuPolicy';
 
 const sessionCache = new Map<string, ort.InferenceSession>();
 let configured = false;
 
-export function configureOrt(provider: OrtProvider, threadCount: number): void {
+function findExistingDir(candidates: Array<string | undefined>): string | null {
+  for (const dir of candidates) {
+    if (dir && nodeFs.existsSync(dir)) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function getResourceBaseDirs(): string[] {
+  const dirs: string[] = [];
+  if (typeof process !== 'undefined' && (process as any).resourcesPath) {
+    dirs.push((process as any).resourcesPath);
+  }
+  if (typeof __dirname === 'string') {
+    dirs.push(nodePath.resolve(__dirname, '../../resources'));
+    dirs.push(nodePath.resolve(__dirname, '../resources'));
+  }
+  if (typeof process !== 'undefined' && typeof process.cwd === 'function') {
+    dirs.push(nodePath.resolve(process.cwd(), 'resources'));
+  }
+  return dirs;
+}
+
+export function resolveOnnxRuntimeDir(): string | null {
+  const candidates = getResourceBaseDirs().map(base => nodePath.join(base, 'onnxruntime'));
+  return findExistingDir(candidates);
+}
+
+export function resolveModelFilePath(modelPath: string): string {
+  if (nodeFs.existsSync(modelPath)) {
+    return modelPath;
+  }
+  const rel = modelPath.replace(/^\.\//, '');
+  const candidates = getResourceBaseDirs().map(base => nodePath.join(base, rel));
+  return findExistingDir(candidates) || modelPath;
+}
+
+export function configureOrt(_provider: OrtProvider, threadCount: number): void {
   if (configured) return;
   configured = true;
-  ort.env.wasm.wasmPaths = './onnxruntime/';
+  const ortDir = resolveOnnxRuntimeDir();
+  if (ortDir) {
+    const dirUrl = pathToFileURL(ortDir).href;
+    ort.env.wasm.wasmPaths = dirUrl.endsWith('/') ? dirUrl : `${dirUrl}/`;
+  } else {
+    ort.env.wasm.wasmPaths = './onnxruntime/';
+  }
   ort.env.wasm.numThreads = threadCount;
 }
 
@@ -15,9 +62,15 @@ export async function loadModel(
   modelPath: string,
   provider: OrtProvider
 ): Promise<ort.InferenceSession> {
-  const key = `${provider}:${modelPath}`;
+  const resolvedPath = resolveModelFilePath(modelPath);
+  const key = `${provider}:${resolvedPath}`;
   if (sessionCache.has(key)) return sessionCache.get(key)!;
-  const session = await ort.InferenceSession.create(modelPath, {
+
+  const sessionInput: string | Uint8Array = nodeFs.existsSync(resolvedPath)
+    ? new Uint8Array(nodeFs.readFileSync(resolvedPath))
+    : resolvedPath;
+
+  const session = await ort.InferenceSession.create(sessionInput as any, {
     executionProviders: [provider === 'webgpu' ? { name: 'webgpu' } : 'wasm'],
     graphOptimizationLevel: 'all',
   });

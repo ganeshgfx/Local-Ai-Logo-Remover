@@ -32,6 +32,12 @@ A high-performance Windows desktop application that integrates directly into the
 
 ```
 ai-watermark-remover/
+├── .agents/
+│   └── skills/
+│       └── ai-watermark-remover/
+│           └── SKILL.md            # Cross-agent skill definition
+├── bin/
+│   └── cli.js                      # Cross-platform Node CLI launcher
 ├── native/                         # Windows C++ Shell Extension & Manifests
 │   ├── CMakeLists.txt              # CMake configuration for shell extension DLL
 │   ├── dllmain.cpp                 # DLL entry point & COM ClassFactory
@@ -56,21 +62,25 @@ ai-watermark-remover/
 │   │   ├── processingPipeline.ts   # Video inspection, watermark detection & removal
 │   │   └── webgpuPixelOps.ts       # WGSL compute shader for reverse alpha blending
 │   ├── main/
-│   │   └── index.ts                # Electron main process & manifest IPC
+│   │   ├── cli.ts                  # CLI argument parsing & directory resolution
+│   │   └── index.ts                # Electron main process, headless CLI & IPC
 │   ├── preload/
 │   │   └── index.ts                # Context bridge APIs
 │   ├── renderer/
-│   │   ├── App.tsx                 # Processing UI, progress bars & controls
+│   │   ├── App.tsx                 # Processing UI, headless runner & controls
 │   │   ├── main.tsx                # React mount point
 │   │   └── styles/app.css          # Theme styles
 │   ├── shared/
 │   │   ├── ipcChannels.ts          # IPC constants
+│   │   ├── media.ts                # Media extension classification & output paths
 │   │   └── types.ts                # TypeScript data definitions
 │   └── vendor/                     # Vendored upstream core & video modules
 ├── choco/                          # Chocolatey package files
 ├── tests/
-│   └── engine/
-│       └── pipeline.test.ts        # Vitest test suite
+│   ├── engine/
+│   │   └── pipeline.test.ts        # Pipeline & batch orchestrator unit tests
+│   └── main/
+│       └── cli.test.ts             # CLI parser & exit code unit tests
 ├── package.json
 ├── tsconfig.json
 ├── vite.config.ts
@@ -127,7 +137,7 @@ npm install
 ```bash
 npm test
 ```
-All unit tests verify GPU policy selection, ONNX model path resolution, and batch orchestrator state transitions.
+All unit tests verify GPU policy selection, ONNX model path resolution, batch orchestrator state transitions, and CLI argument/path handling.
 
 ### 3. Build Production Bundle
 ```bash
@@ -178,16 +188,36 @@ ai-watermark-remover ./raw_media -r -d ./clean_media --overwrite --json
 - `--dry-run`: Preview resolved input/output paths without running inference
 - `--fail-on-skip`: Exit with code `1` if any input file had no watermark detected
 
+### Exit Codes
+
+- `0`: All files completed (or skipped cleanly when no watermark was detected)
+- `1`: Processing failure, strict GPU error, or no supported files found
+- `2`: Invalid CLI arguments or missing paths
+
 ### AI Agent Skill File
 
 A ready-to-use agent skill is included at [`.agents/skills/ai-watermark-remover/SKILL.md`](.agents/skills/ai-watermark-remover/SKILL.md) (no npm publish required).
 
-- **Install via Skills CLI** (once pushed to GitHub):
+- **Install globally via Skills CLI** (once pushed to GitHub):
   ```bash
   npx skills add ganeshgfx/Local-Ai-Logo-Remover -g -y
   ```
-- **Workspace discovery**: Agents working inside this repo (Antigravity, Codex, etc.) automatically discover `.agents/skills/ai-watermark-remover/SKILL.md`.
-- **Manual global install**: Copy `.agents/skills/ai-watermark-remover` to `~/.agents/skills/ai-watermark-remover` or `~/.gemini/config/skills/ai-watermark-remover`.
+- **Workspace discovery**: Agents working inside this repo (Antigravity, Codex, Claude Code, Cursor) automatically discover `.agents/skills/ai-watermark-remover/SKILL.md`.
+- **Manual global install** (copy skill folder for user-wide agent access):
+  ```powershell
+  # PowerShell (Windows)
+  Copy-Item -Recurse -Force ".agents\skills\ai-watermark-remover" "$env:USERPROFILE\.agents\skills\"
+  Copy-Item -Recurse -Force ".agents\skills\ai-watermark-remover" "$env:USERPROFILE\.gemini\config\skills\"
+  ```
+  ```bash
+  # Bash (macOS / Linux)
+  cp -r .agents/skills/ai-watermark-remover ~/.agents/skills/
+  ```
+- **Global CLI command** (optional, exposes `ai-watermark-remover` on `PATH` from any folder):
+  ```bash
+  npm link
+  ```
+  > **Note:** If external agents invoke the installed Windows desktop app (`AI Watermark Remover.exe --cli`) outside this repo, rebuild/reinstall the app (`npm run build:win`) so the installed binary includes CLI support.
 
 ---
 

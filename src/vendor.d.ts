@@ -31,6 +31,20 @@ declare module '*/vendor/core/watermarkEngine.js' {
   export function removeRepeatedWatermarkLayers(...args: any[]): any;
 }
 
+declare module '*/vendor/video/videoCleanupBackends.js' {
+  export const VIDEO_DENOISE_BACKENDS: Record<string, string>;
+  export function applyVideoResidualCleanup(ctx: any, position: any, alphaMap: any, options?: any): any;
+  export function applyVideoResidualCleanupAsync(ctx: any, position: any, alphaMap: any, options?: any): Promise<any>;
+}
+
+declare module '*/vendor/video/videoDenoiseRuntimePolicy.js' {
+  export function resolveAllenkFdncnnRuntimeProfile(position?: any): any;
+}
+
+declare module '*/vendor/video/videoPresetPolicy.js' {
+  export function getAutomaticVideoPresetConfig(detection?: any, metadata?: any): any;
+}
+
 // WebGPU global type declarations
 declare interface GPUDevice {
   createShaderModule(descriptor: any): any;
